@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { home } from "./lib.mjs";
 
 // Accounts are Claude config folders. Set them in ~/.walkabout/config.json as
@@ -28,6 +29,26 @@ function alive(pid) {
   }
 }
 
+// Separate desktop app windows (--user-data-dir) share ~/.claude, but each runs Claude Code
+// from its own data folder, so the program path says which window a session belongs to.
+export function windowName(command) {
+  const match = command.match(/\/([^/]+)\/claude-code(?:-[a-z]+)?\/.*?claude\.app\//);
+  return match && match[1] !== "Claude" ? match[1] : null;
+}
+
+const windows = new Map();
+function windowOf(pid, id) {
+  const key = `${pid}:${id}`;
+  if (!windows.has(key)) {
+    let name = null;
+    try {
+      name = windowName(execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" }));
+    } catch {}
+    windows.set(key, name);
+  }
+  return windows.get(key);
+}
+
 export function liveSessions(list = accounts()) {
   const found = new Map();
   for (const account of list) {
@@ -42,7 +63,7 @@ export function liveSessions(list = accounts()) {
         if (!s.sessionId || !alive(s.pid)) continue;
         found.set(s.sessionId, {
           id: s.sessionId,
-          account: account.name,
+          account: windowOf(s.pid, s.sessionId) || account.name,
           name: s.name || path.basename(s.cwd || ""),
           folder: path.basename(s.cwd || ""),
           status: s.status || "unknown",

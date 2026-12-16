@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createWaits } from "../waits.mjs";
-import { parseTranscript } from "../sessions.mjs";
+import { parseTranscript, windowName } from "../sessions.mjs";
 import { initial, render, step, wrap } from "../public/ui.js";
 
 const approval = { hook_event_name: "PermissionRequest", session_id: "s", tool_name: "Bash", tool_input: { command: "ls" } };
@@ -48,4 +48,11 @@ test("screen fits and a quick double tap allows nothing", () => {
   assert.deepEqual(step(state, "tap").answer, { id: "w", decision: "release" });
   state = step(step(state, "up").state, "up").state;
   assert.deepEqual(step(state, "tap").answer, { id: "w", decision: "allow" });
+});
+
+test("desktop windows are told apart by where they run from", () => {
+  const run = (dir) => `/Users/x/${dir}/claude-code/2.1.0/abc/claude.app/Contents/MacOS/claude --verbose`;
+  assert.equal(windowName(run(".claude-instances/work")), "work");
+  assert.equal(windowName(run("Library/Application Support/Claude")), null);
+  assert.equal(windowName("claude --resume x"), null);
 });

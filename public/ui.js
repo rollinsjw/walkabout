@@ -56,7 +56,7 @@ export function render(state) {
     const first = Math.max(0, Math.min(cursor - 4, state.sessions.length - height));
     return state.sessions
       .slice(first, first + height)
-      .map((s, i) => `${first + i === cursor ? "▶" : "  "} ${mark(s)}  ${s.name}`.slice(0, width))
+      .map((s, i) => `${first + i === cursor ? "▶" : "  "} ${mark(s)}  ${s.account ? `${s.account}: ` : ""}${s.name}`.slice(0, width))
       .join("\n");
   }
   const session = open(state);
