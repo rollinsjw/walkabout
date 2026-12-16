@@ -104,7 +104,7 @@ async function finishRecording() {
     if (result.mine !== job) return;
     if (!text) throw new Error("no words heard");
     if (!state.held) {
-      state = { ...state, mode: "confirm", draft: text, page: 0 };
+      state = { ...state, mode: "confirm", draft: text };
       return draw();
     }
     const sent = await api("/api/say", { sessionId: state.target, text });
@@ -143,6 +143,10 @@ async function input(key) {
   }
   try {
     if (result.answer) await api("/api/answer", result.answer);
+    if (result.move) {
+      await api("/api/move", { sessionId: result.move }, 20_000);
+      notice("moved to Terminal");
+    }
     if (result.say) {
       const { result: sent } = await api("/api/say", result.say);
       notice(sent === "queued" ? "queued for when it finishes" : "sent");

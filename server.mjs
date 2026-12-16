@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 import { port, token, publicUrl } from "./lib.mjs";
 import { liveSessions, conversation } from "./sessions.mjs";
 import { createWaits } from "./waits.mjs";
+import { type, typable } from "./terminal.mjs";
+import { movable, moveToTerminal } from "./move.mjs";
 import { createPairing } from "./pairing.mjs";
 import { transcribe } from "./transcribe.mjs";
 
@@ -16,12 +18,14 @@ const pages = {
   "/": ["public/index.html", "text/html"],
   "/app.js": ["public/app.js", "text/javascript"],
   "/ui.js": ["public/ui.js", "text/javascript"],
+  "/pretext.js": ["node_modules/@evenrealities/pretext/dist/font_measure.js", "text/javascript"],
   "/config.js": ["public/config.js", "text/javascript"],
   "/sdk.js": ["node_modules/@evenrealities/even_hub_sdk/dist/index.js", "text/javascript"],
 };
 const secret = Buffer.from(`Bearer ${token()}`);
 const waits = createWaits();
 const pairing = createPairing();
+const moving = new Set();
 setInterval(() => waits.sweep(), 5000).unref();
 
 function authorized(request) {
@@ -55,6 +59,7 @@ function sessionList() {
   const rank = (s) => (s.wait ? 0 : s.status === "waiting" ? 1 : s.status === "busy" ? 2 : 3);
   return liveSessions()
     .map((s) => ({ ...s, queued: waits.queued(s.id), reachable: waits.reachable(s.id), wait: pending.find((w) => w.sessionId === s.id) || null }))
+    .map((s) => ({ ...s, movable: movable(s) }))
     .sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
 }
 
@@ -106,6 +111,17 @@ async function handle(request, response) {
   if (request.method === "POST" && pathname === "/api/say") {
     const { sessionId, text } = await readJson(request);
     const session = liveSessions().find((s) => s.id === sessionId);
+    if (session?.terminal) {
+      if (session.copies > 1) return send(response, 409, { error: "open in two places: close one first" });
+      // Never type while a prompt or menu is open: Enter could answer it.
+      if (session.status === "waiting" || waits.list().some((w) => w.sessionId === sessionId)) {
+        return send(response, 409, { error: "answer its question first" });
+      }
+      const words = typable(text);
+      if (!words) return send(response, 400, { error: "nothing to send" });
+      type(session.pane, words);
+      return send(response, 200, { result: "sent" });
+    }
     if (!session?.connected) return send(response, 409, { error: "not connected" });
     const idle = session.status === "idle";
     if (idle && !waits.reachable(sessionId)) return send(response, 409, { error: "can't reach it until its next turn" });
@@ -125,6 +141,19 @@ async function handle(request, response) {
       return send(response, 200, { text: await transcribe(Buffer.concat(chunks)) });
     } catch (error) {
       return send(response, 502, { error: error.message });
+    }
+  }
+  if (request.method === "POST" && pathname === "/api/move") {
+    const { sessionId } = await readJson(request);
+    const session = sessionList().find((s) => s.id === sessionId);
+    if (!session?.movable || moving.has(sessionId)) return send(response, 409, { error: "not moved: it is busy or already moved" });
+    moving.add(sessionId);
+    try {
+      return send(response, 200, { tmux: await moveToTerminal(session, session.accountDir) });
+    } catch (error) {
+      return send(response, 500, { error: `not moved: ${error.message}` });
+    } finally {
+      moving.delete(sessionId);
     }
   }
   if (request.method === "POST" && pathname === "/api/answer") {

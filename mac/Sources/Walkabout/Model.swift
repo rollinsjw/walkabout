@@ -10,6 +10,7 @@ struct Session: Identifiable, Decodable {
     let cwd: String
     let status: String
     var reachable: Bool
+    let terminal: Bool
     let connected: Bool
 
     var settingsFile: String { cwd + "/.claude/settings.local.json" }
@@ -142,12 +143,20 @@ final class Model {
         }
         // A first turn is what makes the session reachable from the glasses.
         let prompt = firstMessage.isEmpty ? "Say you are ready, in one short line." : firstMessage
+        // Inside tmux, the glasses can type into it: what you say counts as you.
+        let name = "walkabout-\(UUID().uuidString.prefix(4).lowercased())"
         let script = """
         #!/bin/zsh -il
         rm -f "$0"
         cd \(quoted(folder)) || exit 1
         \(setAccount)
-        claude \(quoted(prompt))
+        prompt=\(quoted(prompt))
+        claude=$(command -v claude)
+        tmux=$(command -v tmux)
+        if [[ -z "$tmux" ]]; then exec "$claude" "$prompt"; fi
+        # tmux keeps the environment it first started with, so the account is passed in the command.
+        if [[ -n "${CLAUDE_CONFIG_DIR:-}" ]]; then account=(env "CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR"); else account=(env -u CLAUDE_CONFIG_DIR); fi
+        exec "$tmux" new-session -s \(name) -c "$PWD" "${(j: :)${(@q)account}} ${(q)claude} ${(q)prompt}"
         """
         let file = state + "/new-session-\(UUID().uuidString.prefix(8)).command"
         do {
@@ -183,6 +192,7 @@ final class Model {
             "WorkingDirectory": repo,
             "RunAtLoad": true,
             "KeepAlive": true,
+            "AbandonProcessGroup": true,
             "StandardOutPath": state + "/server.log",
             "StandardErrorPath": state + "/server.log",
         ]

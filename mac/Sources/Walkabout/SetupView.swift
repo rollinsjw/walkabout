@@ -77,7 +77,8 @@ struct SetupView: View {
     }
 
     private func note(_ session: Session) -> String {
-        session.connected && !session.reachable && session.status == "idle" ? " · after its next turn" : ""
+        if session.terminal { return " · terminal, can talk as you" }
+        return session.connected && !session.reachable && session.status == "idle" ? " · after its next turn" : ""
     }
 
     private func row(_ target: Target, _ title: String) -> some View {

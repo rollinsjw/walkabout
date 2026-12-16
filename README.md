@@ -20,9 +20,22 @@ node bin/hooks.mjs add <project>/.claude/settings.local.json   # or <account>/se
 bin/pair.sh                                                    # then scan pair.png in the Even App
 ```
 
-On the glasses: swipe to move, tap to open or answer, double tap to go back. Press and hold to talk;
+On the glasses: swipe to move, tap to open or answer, double tap to go back. In a conversation the text
+scrolls; swipe past the top for the turn before. Press and hold to talk;
 letting go sends what you said, without a confirm step. Only your messages and
 Claude's final answers are shown; the menu can show the working steps too.
+
+## Terminal sessions (tmux)
+
+A session running inside `tmux` is typed into, so your words are ordinary input from you, and you can
+switch between keyboard and glasses in the same session. Sessions started from the menu bar app run in
+tmux (`brew install tmux`); attach with `tmux attach`. Anyone with your walkabout token can type to these
+sessions as you. Nothing is typed while a session is asking a question.
+
+Opening an idle desktop app session on the glasses moves it: its desktop process is stopped and the
+conversation resumes in tmux (`tmux attach -t walkabout-…`), using your terminal's login. Don't keep
+using the desktop copy afterwards, or the session splits: sending anything to it makes the app start a
+second copy. Walkabout marks a session running twice ("TWICE") and won't type into it.
 
 ## Voice
 

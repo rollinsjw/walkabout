@@ -8,7 +8,7 @@
 body{font:15px -apple-system,sans-serif;margin:16px}
 #glasses{background:#000;color:#3f6;padding:8px;border-radius:8px;max-width:420px}
 pre{white-space:pre-wrap;margin:4px 0;padding:6px}
-#body{border:1px solid #3f6;border-radius:8px;min-height:140px}
+#body{border:1px solid #3f6;border-radius:8px;min-height:140px;max-height:320px;overflow:auto}
 #footer{opacity:.6}
 button{font-size:16px;padding:10px 16px;margin:0 6px 6px 0}
 </style>
@@ -21,6 +21,7 @@ button{font-size:16px;padding:10px 16px;margin:0 6px 6px 0}
 <p>Or paste the pairing link:</p>
 <input name="link" autocomplete="off" style="width:100%;max-width:420px;font-size:16px;padding:8px"> <button>Use link</button></form>
 <p><button data-key="up">Up</button><button data-key="down">Down</button><button data-key="tap">Tap</button><button data-key="back">Back</button></p>
+<script type="importmap">{"imports":{"@evenrealities/pretext":"./pretext.js"}}</script>
 <script src="config.js"></script>
 <script type="module" src="app.js"></script>
 </body>

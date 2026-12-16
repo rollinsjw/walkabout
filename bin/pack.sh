@@ -8,6 +8,7 @@ version=$(node -p 'require("./package.json").version')
 rm -rf dist && mkdir -p dist
 cp public/index.html public/app.js public/ui.js node_modules/@evenrealities/even_hub_sdk/dist/index.js dist/
 mv dist/index.js dist/sdk.js
+cp node_modules/@evenrealities/pretext/dist/font_measure.js dist/pretext.js
 printf 'window.WALKABOUT_URL = "%s";\n' "$url" > dist/config.js
 cat > app.json <<EOF
 {

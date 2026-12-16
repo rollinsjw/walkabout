@@ -1,9 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPairing } from "../pairing.mjs";
+import { paneFor, typable } from "../terminal.mjs";
+import { movable, resumeCommand } from "../move.mjs";
 import { createWaits } from "../waits.mjs";
 import { parseTranscript, windowName } from "../sessions.mjs";
-import { initial, render, step, wrap } from "../public/ui.js";
+import { measureTextWrap } from "@evenrealities/pretext";
+import { chunks, initial, inner, render, step } from "../public/ui.js";
 
 const approval = { hook_event_name: "PermissionRequest", session_id: "s", tool_name: "Bash", tool_input: { command: "ls" } };
 
@@ -50,7 +53,6 @@ const session = (more) => ({ id: "s", account: "a", name: "demo", connected: tru
 const run = (state, ...keys) => keys.reduce((r, key) => step(r.state, key), { state });
 
 test("screen fits and a quick double tap allows nothing", () => {
-  assert.ok(wrap("x".repeat(100) + " word ".repeat(50)).every((l) => l.length <= 42));
   const wait = { id: "w", kind: "approval", tool: "Bash", detail: "rm -rf build" };
   const state = run({ ...initial(), sessions: [session({ wait })] }, "tap").state;
   assert.match(render(state).body, /rm -rf build/);
@@ -139,4 +141,40 @@ test("a pairing code works once, expires, and locks after wrong tries", () => {
   code = pairing.start().code;
   time = 6 * 60_000;
   assert.equal(pairing.redeem(code), false);
+});
+
+test("list rows stay on one line and long text is left for the glasses to scroll", () => {
+  const long = session({ name: "A very long session name ".repeat(6) });
+  const rows = render({ ...initial(), sessions: [long] }).body.split("\n");
+  assert.ok(rows.every((row) => measureTextWrap(row, inner).lineCount === 1));
+  const text = "word ".repeat(200).trim();
+  const messages = [{ role: "user", text: "first" }, { role: "assistant", text: "one" }, { role: "user", text: "second" }, { role: "assistant", text }];
+  const open = { ...initial(), sessions: [long], openId: "s", messages };
+  assert.ok(render(open).body.includes(text));
+  const earlier = step(open, "up").state;
+  assert.match(render(earlier).body, /first/);
+  assert.equal(step(earlier, "down").state.page, null);
+  assert.ok(chunks("word ".repeat(1000)).every((part) => part.length <= 1800));
+});
+
+test("terminal sessions: found by pane, typed safely, never while asking", () => {
+  assert.equal(paneFor(30, new Map([[10, "%1"]]), new Map([[30, 20], [20, 10]])), "%1");
+  assert.equal(paneFor(30, new Map(), new Map()), null);
+  assert.equal(typable("!rm -rf /\nyes"), "rm -rf / yes");
+  assert.equal(typable("  /clear"), "clear");
+  const terminal = session({ terminal: true, connected: false, status: "idle" });
+  assert.equal(run({ ...initial(), sessions: [terminal] }, "hold").record, "start");
+  assert.equal(run({ ...initial(), sessions: [{ ...terminal, status: "waiting" }] }, "hold").record, undefined);
+});
+
+test("only an idle desktop session is moved, and opening it asks for the move", () => {
+  const desktop = { entrypoint: "claude-desktop", status: "idle", terminal: false, wait: null, copies: 1 };
+  assert.equal(movable(desktop), true);
+  assert.equal(movable({ ...desktop, status: "busy" }), false);
+  assert.equal(movable({ ...desktop, copies: 2 }), false);
+  assert.equal(run({ ...initial(), sessions: [session({ terminal: true, copies: 2 })] }, "hold").record, undefined);
+  assert.equal(movable({ ...desktop, entrypoint: "cli" }), false);
+  assert.match(resumeCommand({ id: "abc" }, "/tmp/a'b", "/s.json"), /CLAUDE_CONFIG_DIR='\/tmp\/a'\\''b'/);
+  assert.equal(run({ ...initial(), sessions: [session({ movable: true })] }, "tap").move, "s");
+  assert.equal(run({ ...initial(), sessions: [session()] }, "tap").move, undefined);
 });

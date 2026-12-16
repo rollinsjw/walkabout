@@ -5,6 +5,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { home } from "./lib.mjs";
+import { findPanes } from "./terminal.mjs";
 
 const hookScript = fileURLToPath(new URL("./bin/hook.mjs", import.meta.url));
 
@@ -54,6 +55,7 @@ function windowOf(pid, id) {
 
 export function liveSessions(list = accounts()) {
   const found = new Map();
+  const copies = new Map(); // live processes per session: two means it can split
   for (const account of list) {
     const dir = path.join(account.dir, "sessions");
     let files = [];
@@ -64,8 +66,12 @@ export function liveSessions(list = accounts()) {
       try {
         const s = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
         if (!s.sessionId || !alive(s.pid)) continue;
+        copies.set(s.sessionId, (copies.get(s.sessionId) || 0) + 1);
         found.set(s.sessionId, {
           id: s.sessionId,
+          pid: s.pid,
+          entrypoint: s.entrypoint,
+          accountDir: account.dir,
           account: windowOf(s.pid, s.sessionId) || account.name,
           name: s.name || path.basename(s.cwd || ""),
           folder: path.basename(s.cwd || ""),
@@ -77,7 +83,9 @@ export function liveSessions(list = accounts()) {
       } catch {}
     }
   }
-  return [...found.values()];
+  const sessions = [...found.values()];
+  const panes = findPanes(sessions.map((s) => s.pid));
+  return sessions.map((s) => ({ ...s, copies: copies.get(s.id), pane: panes.get(s.pid) || null, terminal: Boolean(panes.get(s.pid)) }));
 }
 
 // Things Claude Code writes as "user" turns that the person never typed.
