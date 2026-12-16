@@ -1,0 +1,100 @@
+// walkabout: one server per machine. Serves the glasses app and takes hook calls.
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { port, token } from "./lib.mjs";
+import { liveSessions, conversation } from "./sessions.mjs";
+import { createWaits } from "./waits.mjs";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const pages = {
+  "/": ["public/index.html", "text/html"],
+  "/app.js": ["public/app.js", "text/javascript"],
+  "/ui.js": ["public/ui.js", "text/javascript"],
+  "/sdk.js": ["node_modules/@evenrealities/even_hub_sdk/dist/index.js", "text/javascript"],
+};
+const secret = Buffer.from(`Bearer ${token()}`);
+const waits = createWaits();
+setInterval(() => waits.sweep(), 5000).unref();
+
+function authorized(request) {
+  const given = Buffer.from(request.headers.authorization || "");
+  return given.length === secret.length && crypto.timingSafeEqual(given, secret);
+}
+
+async function readJson(request) {
+  let body = "";
+  for await (const chunk of request) {
+    body += chunk;
+    if (body.length > 1_000_000) throw new Error("too large");
+  }
+  return JSON.parse(body);
+}
+
+function send(response, status, data) {
+  response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  response.end(data === undefined ? "" : JSON.stringify(data));
+}
+
+function sessionList() {
+  const pending = waits.list();
+  const rank = (s) => (s.wait ? 0 : s.status === "waiting" ? 1 : s.status === "busy" ? 2 : 3);
+  return liveSessions()
+    .map((s) => ({ ...s, wait: pending.find((w) => w.sessionId === s.id) || null }))
+    .sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
+}
+
+async function handle(request, response) {
+  const { pathname } = new URL(request.url, "http://x");
+  if (request.method === "GET" && pages[pathname]) {
+    const [file, type] = pages[pathname];
+    response.writeHead(200, { "Content-Type": type, "Cache-Control": "no-store" });
+    return fs.createReadStream(path.join(here, file)).pipe(response);
+  }
+  if (!authorized(request)) return send(response, 401, { error: "unauthorized" });
+
+  if (request.method === "POST" && pathname === "/hook") {
+    const { id, done } = waits.open(await readJson(request));
+    response.on("close", () => id && waits.drop(id));
+    const output = await done;
+    if (response.destroyed) return;
+    return output ? send(response, 200, output) : send(response, 204);
+  }
+  if (request.method === "GET" && pathname === "/api/sessions") {
+    waits.seen();
+    return send(response, 200, { sessions: sessionList() });
+  }
+  const match = pathname.match(/^\/api\/sessions\/([0-9a-f-]{36})$/);
+  if (request.method === "GET" && match) {
+    waits.seen();
+    return send(response, 200, { messages: conversation(match[1]) });
+  }
+  if (request.method === "POST" && pathname === "/api/answer") {
+    const body = await readJson(request);
+    return waits.answer(body.id, body) ? send(response, 200, { ok: true }) : send(response, 409, { error: "no longer waiting" });
+  }
+  send(response, 404, { error: "not found" });
+}
+
+function tailscaleAddress() {
+  for (const bin of ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"]) {
+    try {
+      return execFileSync(bin, ["ip", "-4"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim().split("\n")[0];
+    } catch {}
+  }
+  return null;
+}
+
+// Hooks use 127.0.0.1; the glasses use the Tailscale address. Never all interfaces by default.
+const remote = process.env.WALKABOUT_HOST || tailscaleAddress();
+for (const host of new Set(["127.0.0.1", remote].filter(Boolean))) {
+  const server = http.createServer((request, response) => {
+    handle(request, response).catch(() => (response.headersSent ? response.end() : send(response, 400, { error: "bad request" })));
+  });
+  server.requestTimeout = 0;
+  server.listen(port, host, () => console.log(`listening on http://${host}:${port}`));
+}
+if (!remote) console.log("No Tailscale address found; set WALKABOUT_HOST to reach this from the glasses.");
