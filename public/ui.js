@@ -2,7 +2,8 @@
 // The screen has three parts: header, body (boxed) and footer.
 export const width = 42;
 export const height = 7;
-export const replies = ["Yes, go ahead", "Continue", "No, stop there"];
+// No yes/no presets: what is sent this way is not treated as your approval.
+export const replies = ["Continue"];
 
 const speak = "Speak a reply";
 const leave = "Leave to computer";
@@ -65,7 +66,7 @@ const group = (s) => (s.wait || s.status === "waiting" ? 0 : s.status === "busy"
 const ordered = (state) => [...state.sessions].sort((a, b) => group(a) - group(b));
 
 function tag(s) {
-  if (s.wait) return s.wait.kind === "approval" ? "APPROVE " : "REPLY ";
+  if (s.wait) return "APPROVE ";
   return s.status === "waiting" ? "AT DESK " : "";
 }
 
@@ -75,9 +76,7 @@ export function options(state) {
   const list = [];
   if (session.wait?.kind === "approval") list.push("Allow", "Deny", leave);
   else if (canSend(session)) {
-    // A woken idle session is told the message is not from you, so a "go ahead" would not count.
-    list.push(speak, ...(session.status === "idle" && !session.wait ? [] : replies));
-    if (session.wait) list.push(leave);
+    list.push(speak, ...replies);
   }
   list.push(state.details ? "Hide working steps" : "Show working steps");
   return list;
@@ -114,7 +113,6 @@ function status(session) {
   if (session.wait?.kind === "approval") return "needs approval    tap: answer";
   if (!session.connected) return "read only (not connected)";
   if (session.queued) return "message queued for when it finishes";
-  if (session.wait) return "waiting for you    tap: reply";
   if (session.status === "busy") return "working    tap: queue a message";
   if (session.status === "waiting") return "answer this one at the computer";
   return session.reachable ? "idle    hold: ask (can't approve)" : "idle: send after its next turn";

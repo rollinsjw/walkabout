@@ -35,8 +35,15 @@ async function readJson(request) {
   return JSON.parse(body);
 }
 
+// An installed Even Hub app calls from its own origin. The token is what protects the server.
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+};
+
 function send(response, status, data) {
-  response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  response.writeHead(status, { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" });
   response.end(data === undefined ? "" : JSON.stringify(data));
 }
 
@@ -54,6 +61,10 @@ async function handle(request, response) {
     const [file, type] = pages[pathname];
     response.writeHead(200, { "Content-Type": type, "Cache-Control": "no-store" });
     return fs.createReadStream(path.join(here, file)).pipe(response);
+  }
+  if (request.method === "OPTIONS") {
+    response.writeHead(204, cors);
+    return response.end();
   }
   if (!authorized(request)) return send(response, 401, { error: "unauthorized" });
 
@@ -122,12 +133,24 @@ function tailscaleAddress() {
 }
 
 // Hooks use 127.0.0.1; the glasses use the Tailscale address. Never all interfaces by default.
-const remote = process.env.WALKABOUT_HOST || tailscaleAddress();
-for (const host of new Set(["127.0.0.1", remote].filter(Boolean))) {
+function listen(host) {
   const server = http.createServer((request, response) => {
     handle(request, response).catch(() => (response.headersSent ? response.end() : send(response, 400, { error: "bad request" })));
   });
   server.requestTimeout = 0;
+  server.on("error", (error) => {
+    console.error(`cannot listen on ${host}:${port}: ${error.code}`);
+    process.exit(1);
+  });
   server.listen(port, host, () => console.log(`listening on http://${host}:${port}`));
 }
-if (!remote) console.log("No Tailscale address found; set WALKABOUT_HOST to reach this from the glasses.");
+
+listen("127.0.0.1");
+
+// Tailscale may not be up yet right after login.
+function listenRemote() {
+  const remote = process.env.WALKABOUT_HOST || tailscaleAddress();
+  if (!remote) return setTimeout(listenRemote, 10_000);
+  if (remote !== "127.0.0.1") listen(remote);
+}
+listenRemote();

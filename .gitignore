@@ -4,3 +4,7 @@ node_modules/
 *.pcm
 *.wav
 .claude/
+dist/
+app.json
+*.ehpk
+.build/

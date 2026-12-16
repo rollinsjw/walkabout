@@ -24,10 +24,16 @@ test("sessions go back to the computer when the glasses disappear", async () => 
   let time = 0;
   const waits = createWaits({ now: () => time });
   waits.seen();
-  const { done } = waits.open({ hook_event_name: "Stop", session_id: "s" });
+  const { done } = waits.open(approval);
   time = 60_000;
   waits.sweep();
   assert.equal(await done, null);
+});
+
+test("a finished turn is never held", async () => {
+  const waits = createWaits();
+  waits.seen();
+  assert.equal(await waits.open({ hook_event_name: "Stop", session_id: "s" }).done, null);
 });
 
 test("transcript keeps what was said", () => {
@@ -74,8 +80,8 @@ test("holding records for the highlighted session and letting go stops", () => {
 test("a message to a working session is delivered when it stops", async () => {
   const waits = createWaits();
   assert.equal(waits.say("s", "add tests"), "queued");
-  const output = await waits.open({ hook_event_name: "Stop", session_id: "s" }).done;
-  assert.match(output.reason, /add tests/);
+  assert.equal(await waits.sleep("s").done, "add tests");
+  assert.equal(waits.queued("s"), false);
 });
 
 test("an idle session is woken, and only the newest wait counts", async () => {

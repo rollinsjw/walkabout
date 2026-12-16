@@ -3,8 +3,8 @@
 Answer your Claude Code sessions from Even Realities G2 glasses, without splitting a session in two.
 
 A small server on your computer lists the open sessions, waiting ones first. Claude Code hooks hold a
-permission request or the end of a turn while you're watching, so your answer goes into the same live
-session, including one open in the Claude desktop app.
+permission request while you're watching, and a background hook wakes a finished session when you send
+something, so your words go into the same live session, including one open in the Claude desktop app.
 
 Early first version. Independent project, not affiliated with Even Realities or Anthropic.
 
@@ -39,10 +39,21 @@ new tasks, but it won't count as approving anything.
 
 ## How it behaves
 
-- Hooks only hold a session while the glasses app is open (seen in the last 30 seconds). Otherwise, or
+- Only permission requests are held, and only while the glasses app is open (seen in the last 30 seconds). Otherwise, or
   if the server is down, Claude Code behaves as usual.
-- While a session is held, it looks busy on the computer. "Leave to computer" releases it.
+- "Leave to computer" releases a held request. Finished turns are never held.
+- What you send is not treated as approval of anything; approve with Allow on the permission prompt.
 - Sessions without hooks still show in the list, read-only.
+
+## Menu bar app (macOS)
+
+`mac/build.sh --open` installs Walkabout.app. It keeps the server running from login, shows the
+pairing code, and switches the hooks on per account or folder.
+
+## Installed Even Hub app
+
+`bin/pack.sh` builds `walkabout.ehpk` for a private beta install (`evenhub create`, then
+`evenhub promote` and `evenhub testers add`). Open it and paste the pairing link once.
 
 ## Accounts
 
@@ -57,4 +68,4 @@ the token.
 
 ## Not yet
 
-Starting new sessions, notifications, several machines in one list, packaged Even Hub build.
+Starting new sessions, notifications, several machines in one list.

@@ -3,8 +3,17 @@
 import { waitForEvenAppBridge, AudioInputSource, OsEventTypeList, StartUpPageCreateResult } from "./sdk.js";
 import { render, step, initial } from "./ui.js";
 
-if (location.hash.length > 1) localStorage.setItem("token", location.hash.slice(1));
-const token = localStorage.getItem("token") || "";
+// Served by walkabout: the pairing link is this page's own address. Installed as an app: the person
+// pastes the link once, since the package must not contain the token.
+let server = "";
+let token = "";
+
+function pair(link) {
+  const url = new URL(link.trim());
+  if (!url.hash) throw new Error("That is not a pairing link.");
+  server = url.origin === location.origin ? "" : url.origin;
+  token = url.hash.slice(1);
+}
 
 let state = initial();
 let bridge = null;
@@ -21,13 +30,14 @@ const parts = [
 
 async function api(path, body, timeout = 8000) {
   const raw = body instanceof Uint8Array;
-  const response = await fetch(path, {
+  if (!token) throw new Error("Paste the pairing link on your phone.");
+  const response = await fetch(server + path, {
     method: body ? "POST" : "GET",
     headers: { Authorization: `Bearer ${token}` },
     body: body && (raw ? body : JSON.stringify(body)),
     signal: AbortSignal.timeout(timeout),
   });
-  if (response.status === 401) throw new Error("Not paired. Scan pair.png again.");
+  if (response.status === 401) throw new Error("Not paired. Use the link from the Mac.");
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
   return data;
@@ -173,7 +183,40 @@ async function connect() {
   });
 }
 
-for (const button of document.querySelectorAll("button")) button.onclick = () => input(button.dataset.key);
+// The Even App keeps its own storage; a browser uses localStorage.
+async function savedLink() {
+  return (await bridge?.getLocalStorage("pairing").catch(() => "")) || localStorage.getItem("pairing") || "";
+}
+
+async function keepLink(link) {
+  localStorage.setItem("pairing", link);
+  await bridge?.setLocalStorage("pairing", link).catch(() => {});
+}
+
+const form = document.getElementById("pair");
+form.onsubmit = async (event) => {
+  event.preventDefault();
+  const field = form.elements.link;
+  try {
+    pair(field.value);
+  } catch {
+    return notice("that is not a pairing link");
+  }
+  await keepLink(field.value.trim());
+  field.value = "";
+  form.hidden = true;
+  refresh();
+};
+
+for (const button of document.querySelectorAll("button[data-key]")) button.onclick = () => input(button.dataset.key);
 await connect().catch(() => {});
+try {
+  if (location.hash.length > 1) {
+    pair(location.href);
+    await keepLink(location.href);
+  } else pair(await savedLink());
+} catch {
+  form.hidden = false;
+}
 await refresh();
 setInterval(refresh, 2000);
