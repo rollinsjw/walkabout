@@ -1,5 +1,19 @@
+import AppKit
 import Foundation
 import Observation
+
+/// A session that is open now, as the server reports it.
+struct Session: Identifiable, Decodable {
+    let id: String
+    let account: String
+    let name: String
+    let cwd: String
+    let status: String
+    var reachable: Bool
+    let connected: Bool
+
+    var settingsFile: String { cwd + "/.claude/settings.local.json" }
+}
 
 /// One place the hooks can be switched on: an account's settings, or one project folder's.
 struct Target: Identifiable, Hashable {
@@ -17,6 +31,8 @@ final class Model {
     var folders: [Target] = []
     var connected: Set<String> = []
     var message = ""
+    var pairingCode = ""
+    var sessions: [Session] = []
 
     // Written into Info.plist by build.sh.
     private let repo = Bundle.main.object(forInfoDictionaryKey: "WalkaboutRepo") as? String ?? ""
@@ -43,6 +59,7 @@ final class Model {
         serviceInstalled = FileManager.default.fileExists(atPath: plist)
         loadTargets()
         link = pairingLink()
+        sessions = await openSessions()
     }
 
     private func loadTargets() {
@@ -68,12 +85,79 @@ final class Model {
 
     func setConnected(_ target: Target, _ on: Bool) {
         let result = run(node, [repo + "/bin/hooks.mjs", on ? "add" : "remove", target.file])
-        message = result.status == 0 ? "" : "Could not change \(target.title)."
+        message = result.status == 0 ? "" : "Could not change \(target.title): \(result.error)"
         loadTargets()
+        Task { sessions = await openSessions() }
     }
 
     func addFolder(_ path: String) {
         setConnected(Target(file: path + "/.claude/settings.local.json", title: path), true)
+    }
+
+    /// The https address in front of the server, if set in config.json.
+    private func configuredURL() -> String? {
+        guard let data = FileManager.default.contents(atPath: state + "/config.json"),
+              let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return config["url"] as? String
+    }
+
+    /// A six-digit code to type on the phone, good for five minutes.
+    func newPairingCode() async {
+        struct Reply: Decodable { let code: String }
+        guard let token = try? String(contentsOfFile: state + "/token", encoding: .utf8),
+              let url = URL(string: "http://127.0.0.1:\(port)/api/pairing-code") else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("Bearer " + token.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "Authorization")
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let reply = try? JSONDecoder().decode(Reply.self, from: data) else {
+            message = "Start the server first."
+            return
+        }
+        pairingCode = reply.code
+    }
+
+    private func openSessions() async -> [Session] {
+        struct Reply: Decodable { let sessions: [Session] }
+        guard let token = try? String(contentsOfFile: state + "/token", encoding: .utf8),
+              let url = URL(string: "http://127.0.0.1:\(port)/api/sessions?quiet=1") else { return [] }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 3
+        request.setValue("Bearer " + token.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "Authorization")
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return [] }
+        return reply.sessions.sorted { ($0.account, $0.name) < ($1.account, $1.name) }
+    }
+
+    /// Opens a Terminal window running a new Claude Code session.
+    func newSession(folder: String, account: Target?, firstMessage: String) {
+        func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        // The default account is what Claude Code uses when the variable is not set at all.
+        var setAccount = "unset CLAUDE_CONFIG_DIR"
+        if let account, account.title != "default" {
+            setAccount = "export CLAUDE_CONFIG_DIR=" + quoted(URL(fileURLWithPath: account.file).deletingLastPathComponent().path)
+        }
+        if !(account.map { connected.contains($0.file) } ?? false) {
+            addFolder(folder)
+        }
+        // A first turn is what makes the session reachable from the glasses.
+        let prompt = firstMessage.isEmpty ? "Say you are ready, in one short line." : firstMessage
+        let script = """
+        #!/bin/zsh -il
+        rm -f "$0"
+        cd \(quoted(folder)) || exit 1
+        \(setAccount)
+        claude \(quoted(prompt))
+        """
+        let file = state + "/new-session-\(UUID().uuidString.prefix(8)).command"
+        do {
+            try script.write(toFile: file, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file)
+        } catch {
+            message = "Could not prepare the new session."
+            return
+        }
+        if !NSWorkspace.shared.open(URL(fileURLWithPath: file)) { message = "Could not open Terminal." }
     }
 
     private func tailscaleAddress() -> String? {
@@ -87,8 +171,8 @@ final class Model {
 
     private func pairingLink() -> String? {
         guard let token = try? String(contentsOfFile: state + "/token", encoding: .utf8),
-              let address = tailscaleAddress() else { return nil }
-        return "http://\(address):\(port)/#\(token.trimmingCharacters(in: .whitespacesAndNewlines))"
+              let url = configuredURL() ?? tailscaleAddress().map({ "http://\($0):\(port)" }) else { return nil }
+        return "\(url)/#\(token.trimmingCharacters(in: .whitespacesAndNewlines))"
     }
 
     /// Runs the server under launchd, so it starts at login and comes back if it stops.
@@ -138,16 +222,19 @@ final class Model {
         }
     }
 
-    private func run(_ path: String, _ arguments: [String]) -> (status: Int32, output: String) {
+    private func run(_ path: String, _ arguments: [String]) -> (status: Int32, output: String, error: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
         let pipe = Pipe()
         process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return (-1, "") }
+        let errors = Pipe()
+        process.standardError = errors
+        do { try process.run() } catch { return (-1, "", error.localizedDescription) }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        let failure = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         process.waitUntilExit()
-        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+        let reason = failure.split(separator: "\n").first { $0.contains("Error") } ?? ""
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self), String(reason.prefix(120)))
     }
 }

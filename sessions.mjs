@@ -69,6 +69,7 @@ export function liveSessions(list = accounts()) {
           account: windowOf(s.pid, s.sessionId) || account.name,
           name: s.name || path.basename(s.cwd || ""),
           folder: path.basename(s.cwd || ""),
+          cwd: s.cwd || "",
           status: s.status || "unknown",
           connected: connected(s.cwd, account.dir, hookScript),
           updatedAt: s.statusUpdatedAt || s.updatedAt || s.startedAt || 0,

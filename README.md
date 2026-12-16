@@ -53,7 +53,13 @@ pairing code, and switches the hooks on per account or folder.
 ## Installed Even Hub app
 
 `bin/pack.sh` builds `walkabout.ehpk` for a private beta install (`evenhub create`, then
-`evenhub promote` and `evenhub testers add`). Open it and paste the pairing link once.
+`evenhub promote` and `evenhub testers add`). Open it and type the six-digit code from the menu bar app.
+
+## HTTPS (recommended)
+
+`tailscale serve --bg 5190` puts an https address in front of the server. Set it as
+`"url": "https://<machine>.<tailnet>.ts.net"` in `~/.walkabout/config.json`, then pair and pack again.
+The server then listens only on localhost.
 
 ## Accounts
 

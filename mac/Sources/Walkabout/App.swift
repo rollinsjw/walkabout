@@ -9,5 +9,11 @@ struct WalkaboutApp: App {
             Panel(model: model)
         }
         .menuBarExtraStyle(.window)
+
+        // Lists and folder choosers need a real window: the menu closes when another panel opens.
+        Window("walkabout", id: "setup") {
+            SetupView(model: model)
+        }
+        .defaultSize(width: 520, height: 640)
     }
 }

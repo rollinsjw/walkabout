@@ -7,6 +7,16 @@ import crypto from "node:crypto";
 export const home = process.env.WALKABOUT_HOME || path.join(os.homedir(), ".walkabout");
 export const port = Number(process.env.WALKABOUT_PORT || 5190);
 
+// An https address in front of this server (for example `tailscale serve`), if one is set up:
+// "url" in ~/.walkabout/config.json.
+export function publicUrl() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(home, "config.json"), "utf8")).url?.replace(/\/+$/, "") || null;
+  } catch {
+    return null;
+  }
+}
+
 export function token() {
   const file = path.join(home, "token");
   if (!fs.existsSync(file)) {

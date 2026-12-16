@@ -15,9 +15,13 @@ button{font-size:16px;padding:10px 16px;margin:0 6px 6px 0}
 </head>
 <body>
 <div id="glasses"><pre id="header">walkabout</pre><pre id="body">Starting…</pre><pre id="footer"></pre></div>
-<form id="pair" hidden><p>Paste the pairing link from the walkabout menu on your Mac.</p>
-<input name="link" autocomplete="off" style="width:100%;max-width:420px;font-size:16px;padding:8px"> <button>Pair</button></form>
+<form id="pair" hidden><p>In the walkabout menu on your Mac, choose <b>Pairing code</b>, then type it here.</p>
+<p><input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123456" style="font-size:28px;width:8em;padding:8px;letter-spacing:4px"> <button type="button" id="use-code">Pair</button></p>
+<p id="status"></p>
+<p>Or paste the pairing link:</p>
+<input name="link" autocomplete="off" style="width:100%;max-width:420px;font-size:16px;padding:8px"> <button>Use link</button></form>
 <p><button data-key="up">Up</button><button data-key="down">Down</button><button data-key="tap">Tap</button><button data-key="back">Back</button></p>
+<script src="config.js"></script>
 <script type="module" src="app.js"></script>
 </body>
 </html>

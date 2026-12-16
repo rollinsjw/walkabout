@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createPairing } from "../pairing.mjs";
 import { createWaits } from "../waits.mjs";
 import { parseTranscript, windowName } from "../sessions.mjs";
 import { initial, render, step, wrap } from "../public/ui.js";
@@ -124,4 +125,18 @@ test("desktop windows are told apart by where they run from", () => {
   assert.equal(windowName(run(".claude-instances/work")), "work");
   assert.equal(windowName(run("Library/Application Support/Claude")), null);
   assert.equal(windowName("claude --resume x"), null);
+});
+
+test("a pairing code works once, expires, and locks after wrong tries", () => {
+  let time = 0;
+  const pairing = createPairing({ now: () => time });
+  let { code } = pairing.start();
+  assert.equal(pairing.redeem(code), true);
+  assert.equal(pairing.redeem(code), false);
+  code = pairing.start().code;
+  for (let i = 0; i < 5; i++) assert.equal(pairing.redeem("x"), false);
+  assert.equal(pairing.redeem(code), false);
+  code = pairing.start().code;
+  time = 6 * 60_000;
+  assert.equal(pairing.redeem(code), false);
 });

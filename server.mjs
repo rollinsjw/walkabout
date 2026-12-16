@@ -5,9 +5,10 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { port, token } from "./lib.mjs";
+import { port, token, publicUrl } from "./lib.mjs";
 import { liveSessions, conversation } from "./sessions.mjs";
 import { createWaits } from "./waits.mjs";
+import { createPairing } from "./pairing.mjs";
 import { transcribe } from "./transcribe.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -15,10 +16,12 @@ const pages = {
   "/": ["public/index.html", "text/html"],
   "/app.js": ["public/app.js", "text/javascript"],
   "/ui.js": ["public/ui.js", "text/javascript"],
+  "/config.js": ["public/config.js", "text/javascript"],
   "/sdk.js": ["node_modules/@evenrealities/even_hub_sdk/dist/index.js", "text/javascript"],
 };
 const secret = Buffer.from(`Bearer ${token()}`);
 const waits = createWaits();
+const pairing = createPairing();
 setInterval(() => waits.sweep(), 5000).unref();
 
 function authorized(request) {
@@ -66,7 +69,14 @@ async function handle(request, response) {
     response.writeHead(204, cors);
     return response.end();
   }
+  // The one call without the token: trading a short code for it.
+  if (request.method === "POST" && pathname === "/pair") {
+    const { code } = await readJson(request);
+    return pairing.redeem(code) ? send(response, 200, { token: token() }) : send(response, 403, { error: "wrong or expired code" });
+  }
   if (!authorized(request)) return send(response, 401, { error: "unauthorized" });
+
+  if (request.method === "POST" && pathname === "/api/pairing-code") return send(response, 200, pairing.start());
 
   if (request.method === "POST" && pathname === "/hook") {
     const { id, done } = waits.open(await readJson(request));
@@ -84,7 +94,8 @@ async function handle(request, response) {
     return text ? send(response, 200, { text }) : send(response, 204);
   }
   if (request.method === "GET" && pathname === "/api/sessions") {
-    waits.seen();
+    // The menu bar app only looks; it must not count as the glasses watching.
+    if (!new URL(request.url, "http://x").searchParams.has("quiet")) waits.seen();
     return send(response, 200, { sessions: sessionList() });
   }
   const match = pathname.match(/^\/api\/sessions\/([0-9a-f-]{36})$/);
@@ -146,6 +157,8 @@ function listen(host) {
 }
 
 listen("127.0.0.1");
+// With an https address in front, nothing else needs to listen.
+if (publicUrl()) console.log(`reached through ${publicUrl()}`);
 
 // Tailscale may not be up yet right after login.
 function listenRemote() {
@@ -153,4 +166,4 @@ function listenRemote() {
   if (!remote) return setTimeout(listenRemote, 10_000);
   if (remote !== "127.0.0.1") listen(remote);
 }
-listenRemote();
+if (!publicUrl()) listenRemote();

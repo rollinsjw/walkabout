@@ -194,18 +194,45 @@ async function keepLink(link) {
 }
 
 const form = document.getElementById("pair");
-form.onsubmit = async (event) => {
-  event.preventDefault();
-  const field = form.elements.link;
+async function usePairing(link) {
   try {
-    pair(field.value);
+    pair(link);
   } catch {
     return notice("that is not a pairing link");
   }
-  await keepLink(field.value.trim());
-  field.value = "";
+  await keepLink(link.trim());
   form.hidden = true;
+  state = { ...state, error: null, notice: "" };
   refresh();
+}
+
+const say = (text) => (document.getElementById("status").textContent = text);
+
+// The installed app knows the computer's address, so a short code is enough to get the token.
+async function useCode() {
+  const base = window.WALKABOUT_URL || location.origin;
+  say("Pairing…");
+  try {
+    const response = await fetch(`${base}/pair`, {
+      method: "POST",
+      body: JSON.stringify({ code: document.getElementById("code").value }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    say("");
+    await usePairing(`${base}/#${data.token}`);
+  } catch (error) {
+    say(error.message === "wrong or expired code" ? "Wrong or expired code." : `Could not reach your computer: ${error.message}`);
+  }
+}
+document.getElementById("use-code").onclick = useCode;
+
+form.onsubmit = (event) => {
+  event.preventDefault();
+  if (!form.elements.link.value) return useCode();
+  usePairing(form.elements.link.value);
+  form.elements.link.value = "";
 };
 
 for (const button of document.querySelectorAll("button[data-key]")) button.onclick = () => input(button.dataset.key);

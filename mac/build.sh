@@ -3,7 +3,9 @@
 # It runs the server from this checkout, so build again if you move it.
 set -euo pipefail
 cd "${0:A:h}"
-repo="${0:A:h:h}"
+# $0 is relative to where this was run from, so take the parent of the folder we moved into.
+repo="${PWD:h}"
+[[ -f "$repo/server.mjs" ]] || { echo "cannot find server.mjs in $repo" >&2; exit 1; }
 node="$(command -v node)"
 
 swift build -c release
