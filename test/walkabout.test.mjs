@@ -1,10 +1,14 @@
 import test from "node:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import assert from "node:assert/strict";
 import { createPairing } from "../pairing.mjs";
 import { paneFor, typable } from "../terminal.mjs";
 import { movable, resumeCommand } from "../move.mjs";
+import { stale, working } from "../close.mjs";
 import { createWaits } from "../waits.mjs";
-import { parseTranscript, windowName } from "../sessions.mjs";
+import { closedSessions, parseTranscript, windowName } from "../sessions.mjs";
 import { measureTextWrap } from "@evenrealities/pretext";
 import { chunks, initial, inner, render, step } from "../public/ui.js";
 
@@ -150,10 +154,18 @@ test("list rows stay on one line and long text is left for the glasses to scroll
   const text = "word ".repeat(200).trim();
   const messages = [{ role: "user", text: "first" }, { role: "assistant", text: "one" }, { role: "user", text: "second" }, { role: "assistant", text }];
   const open = { ...initial(), sessions: [long], openId: "s", messages };
-  assert.ok(render(open).body.includes(text));
-  const earlier = step(open, "up").state;
-  assert.match(render(earlier).body, /first/);
-  assert.equal(step(earlier, "down").state.page, null);
+  // The newest lines are on screen, and nothing is wider than the box.
+  const body = render(open).body.split("\n");
+  assert.ok(body.length <= 7);
+  assert.ok(body.every((line) => measureTextWrap(line, inner).lineCount === 1));
+  assert.ok(body.at(-1).includes("word"));
+  let back = open;
+  for (let i = 0; i < 60; i++) back = step(back, "up").state;
+  assert.match(render(back).body, /first/);
+  assert.equal(back.page, 0);
+  let forward = back;
+  for (let i = 0; i < 60; i++) forward = step(forward, "down").state;
+  assert.equal(forward.page, null);
   assert.ok(chunks("word ".repeat(1000)).every((part) => part.length <= 1800));
 });
 
@@ -177,4 +189,33 @@ test("only an idle desktop session is moved, and opening it asks for the move", 
   assert.match(resumeCommand({ id: "abc" }, "/tmp/a'b", "/s.json"), /CLAUDE_CONFIG_DIR='\/tmp\/a'\\''b'/);
   assert.equal(run({ ...initial(), sessions: [session({ movable: true })] }, "tap").move, "s");
   assert.equal(run({ ...initial(), sessions: [session()] }, "tap").move, undefined);
+});
+
+test("recently closed desktop sessions are listed, running ones are not repeated", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "walkabout-"));
+  fs.mkdirSync(path.join(root, "projects", "p"), { recursive: true });
+  fs.mkdirSync(path.join(root, "store", "a"), { recursive: true });
+  for (const [id, age] of [["closed", 0], ["running", 0], ["old", 10]]) {
+    fs.writeFileSync(path.join(root, "projects", "p", `${id}.jsonl`), "");
+    const record = { cliSessionId: id, cwd: root, title: id, lastActivityAt: Date.now() - age * 86_400_000 };
+    fs.writeFileSync(path.join(root, "store", "a", `${id}.json`), JSON.stringify(record));
+  }
+  const options = { stores: [{ window: "work", dir: path.join(root, "store") }], list: [{ name: "default", dir: root }], records: [] };
+  const found = closedSessions(new Set(["running"]), options);
+  assert.deepEqual(found.map((s) => [s.id, s.account, s.status]), [["closed", "work", "closed"]]);
+  fs.rmSync(root, { recursive: true });
+});
+
+test("only long-idle sessions with nothing running are closed", () => {
+  const now = 10 * 3_600_000;
+  const s = { entrypoint: "cli", status: "idle", wait: null, queued: false, updatedAt: now - 5 * 3_600_000 };
+  assert.equal(stale(s, 4, now), true);
+  assert.equal(stale(s, 0, now), false);
+  assert.equal(stale({ ...s, status: "busy" }, 4, now), false);
+  assert.equal(stale({ ...s, entrypoint: "claude-vscode" }, 4, now), false);
+  assert.equal(stale({ ...s, updatedAt: now - 3_600_000 }, 4, now), false);
+  const table = (command) => [{ pid: 2, parent: 1, command }];
+  assert.equal(working(1, table("/bin/zsh -c npm run dev")), true);
+  assert.equal(working(1, table("/bin/sh -c 'node' '/x/walkabout/bin/wake.mjs'")), false);
+  assert.equal(working(1, table("node mcp-server.js")), false);
 });

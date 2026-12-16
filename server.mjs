@@ -6,7 +6,9 @@ import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { port, token, publicUrl } from "./lib.mjs";
-import { liveSessions, conversation } from "./sessions.mjs";
+import { liveSessions, closedSessions, conversation, maxAgeMs } from "./sessions.mjs";
+import { closeStale } from "./close.mjs";
+import { setting } from "./lib.mjs";
 import { createWaits } from "./waits.mjs";
 import { type, typable } from "./terminal.mjs";
 import { movable, moveToTerminal } from "./move.mjs";
@@ -27,6 +29,15 @@ const waits = createWaits();
 const pairing = createPairing();
 const moving = new Set();
 setInterval(() => waits.sweep(), 5000).unref();
+
+// "closeAfterHours" in config.json: close sessions that have been idle that long.
+function closeIdle() {
+  const pending = waits.list();
+  const live = liveSessions().map((s) => ({ ...s, queued: waits.queued(s.id), wait: pending.find((w) => w.sessionId === s.id) }));
+  for (const s of closeStale(live, Number(setting("closeAfterHours")) || 0)) console.log(`closed idle session: ${s.name}`);
+}
+setInterval(closeIdle, 5 * 60_000).unref();
+setTimeout(closeIdle, 30_000).unref();
 
 function authorized(request) {
   const given = Buffer.from(request.headers.authorization || "");
@@ -56,8 +67,11 @@ function send(response, status, data) {
 
 function sessionList() {
   const pending = waits.list();
-  const rank = (s) => (s.wait ? 0 : s.status === "waiting" ? 1 : s.status === "busy" ? 2 : 3);
-  return liveSessions()
+  const rank = (s) => (s.wait ? 0 : s.status === "waiting" ? 1 : s.status === "busy" ? 2 : s.status === "closed" ? 4 : 3);
+  const live = liveSessions();
+  // Nothing untouched for five days is listed, unless it is asking for something.
+  const recent = live.filter((s) => Date.now() - s.updatedAt <= maxAgeMs || pending.some((w) => w.sessionId === s.id));
+  return [...recent, ...closedSessions(new Set(live.map((s) => s.id)))]
     .map((s) => ({ ...s, queued: waits.queued(s.id), reachable: waits.reachable(s.id), wait: pending.find((w) => w.sessionId === s.id) || null }))
     .map((s) => ({ ...s, movable: movable(s) }))
     .sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);

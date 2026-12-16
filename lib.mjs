@@ -9,13 +9,15 @@ export const port = Number(process.env.WALKABOUT_PORT || 5190);
 
 // An https address in front of this server (for example `tailscale serve`), if one is set up:
 // "url" in ~/.walkabout/config.json.
-export function publicUrl() {
+export function setting(name) {
   try {
-    return JSON.parse(fs.readFileSync(path.join(home, "config.json"), "utf8")).url?.replace(/\/+$/, "") || null;
+    return JSON.parse(fs.readFileSync(path.join(home, "config.json"), "utf8"))[name];
   } catch {
-    return null;
+    return undefined;
   }
 }
+
+export const publicUrl = () => setting("url")?.replace(/\/+$/, "") || null;
 
 export function token() {
   const file = path.join(home, "token");

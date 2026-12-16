@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { home } from "./lib.mjs";
 import { findPanes } from "./terminal.mjs";
+import { closedRecords } from "./close.mjs";
 
 const hookScript = fileURLToPath(new URL("./bin/hook.mjs", import.meta.url));
 
@@ -96,6 +97,84 @@ const spoken = /^Stop hook feedback:\s*The user replied from (?:their glasses|th
 
 // Messages in order. Text Claude wrote between tool calls is marked step: true;
 // only the last text of each turn is the answer.
+// Where the desktop app windows keep a record of each session (macOS).
+function desktopStores() {
+  const instances = path.join(os.homedir(), ".claude-instances");
+  let names = [];
+  try {
+    names = fs.readdirSync(instances);
+  } catch {}
+  return [
+    { window: null, dir: path.join(os.homedir(), "Library/Application Support/Claude/claude-code-sessions") },
+    ...names.map((name) => ({ window: name, dir: path.join(instances, name, "claude-code-sessions") })),
+  ];
+}
+
+// A conversation can be in more than one account's folder; the newest copy is the real one.
+export function transcript(id, list = accounts()) {
+  let best = null;
+  for (const account of list) {
+    const projects = path.join(account.dir, "projects");
+    let dirs = [];
+    try {
+      dirs = fs.readdirSync(projects);
+    } catch {}
+    for (const dir of dirs) {
+      const file = path.join(projects, dir, `${id}.jsonl`);
+      try {
+        const { mtimeMs, size } = fs.statSync(file);
+        if (!best || mtimeMs > best.mtimeMs) best = { file, size, mtimeMs, account };
+      } catch {}
+    }
+  }
+  return best;
+}
+
+export const maxAgeMs = 5 * 86_400_000;
+
+// Sessions used in the last five days with no running process: closed or archived in the desktop
+// app, or closed here for being idle.
+export function closedSessions(liveIds, { stores = desktopStores(), list = accounts(), records = closedRecords(), limit = 20, now = Date.now() } = {}) {
+  const found = new Map();
+  function add(id, window, name, cwd, updatedAt) {
+    if (!id || liveIds.has(id) || found.has(id) || !(now - updatedAt <= maxAgeMs) || !fs.existsSync(cwd)) return;
+    const copy = transcript(id, list);
+    if (!copy) return;
+    // The window's name only means something while the conversation is in the folder windows share.
+    const account = copy.account.name === "default" && window ? window : copy.account.name;
+    found.set(id, {
+      id,
+      pid: null,
+      entrypoint: "claude-desktop",
+      account,
+      accountDir: copy.account.dir,
+      name: name || path.basename(cwd),
+      folder: path.basename(cwd),
+      cwd,
+      status: "closed",
+      updatedAt,
+      connected: false,
+      terminal: false,
+      pane: null,
+      copies: 0,
+    });
+  }
+  for (const r of records) add(r.id, r.account, r.name, r.cwd, r.updatedAt);
+  for (const store of stores) {
+    let files = [];
+    try {
+      files = fs.readdirSync(store.dir, { recursive: true }).filter((f) => f.endsWith(".json"));
+    } catch {}
+    for (const file of files) {
+      try {
+        const r = JSON.parse(fs.readFileSync(path.join(store.dir, file), "utf8"));
+        add(r.cliSessionId, store.window, r.title, r.cwd, r.lastActivityAt);
+      } catch {}
+    }
+  }
+  return [...found.values()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit);
+}
+
 export function parseTranscript(text, limit = 40) {
   const messages = [];
   let answer = null;
@@ -149,23 +228,12 @@ export function connected(cwd, accountDir, script) {
 
 export function conversation(id, list = accounts()) {
   if (!/^[0-9a-f-]{36}$/.test(id)) return [];
-  for (const account of list) {
-    const projects = path.join(account.dir, "projects");
-    let dirs = [];
-    try {
-      dirs = fs.readdirSync(projects);
-    } catch {}
-    for (const dir of dirs) {
-      const file = path.join(projects, dir, `${id}.jsonl`);
-      if (!fs.existsSync(file)) continue;
-      const size = fs.statSync(file).size;
-      const length = Math.min(size, 2 * 1024 * 1024);
-      const buffer = Buffer.alloc(length);
-      const fd = fs.openSync(file, "r");
-      fs.readSync(fd, buffer, 0, length, size - length);
-      fs.closeSync(fd);
-      return parseTranscript(buffer.toString("utf8"));
-    }
-  }
-  return [];
+  const found = transcript(id, list);
+  if (!found) return [];
+  const length = Math.min(found.size, 2 * 1024 * 1024);
+  const buffer = Buffer.alloc(length);
+  const fd = fs.openSync(found.file, "r");
+  fs.readSync(fd, buffer, 0, length, found.size - length);
+  fs.closeSync(fd);
+  return parseTranscript(buffer.toString("utf8"));
 }

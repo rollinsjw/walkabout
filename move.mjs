@@ -1,5 +1,5 @@
-// Moves an idle desktop app session into tmux: the desktop's process is stopped first, then the
-// same conversation is resumed, so only one copy is running.
+// Moves an idle desktop app session into tmux: the desktop's process is stopped first (a closed
+// session has none), then the same conversation is resumed, so only one copy is running.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,7 +12,8 @@ const hook = fileURLToPath(new URL("./bin/hook.mjs", import.meta.url));
 const quote = (text) => `'${String(text).replaceAll("'", `'\\''`)}'`;
 
 // Only a session doing nothing: stopping a busy one would lose its work.
-export const movable = (s) => s.entrypoint === "claude-desktop" && s.status === "idle" && !s.terminal && !s.wait && s.copies < 2;
+export const movable = (s) =>
+  s.entrypoint === "claude-desktop" && (s.status === "idle" || s.status === "closed") && !s.terminal && !s.wait && s.copies < 2;
 
 // Approvals from the glasses for this session only, without changing the folder's settings.
 function settingsFile() {
@@ -43,8 +44,8 @@ export async function moveToTerminal(session, accountDir) {
   const name = `walkabout-${session.id.slice(0, 8)}`;
   // Fail before stopping anything if tmux cannot be run.
   execFileSync(tmuxBin, ["-V"], { stdio: "ignore" });
-  process.kill(session.pid, "SIGTERM");
-  for (let i = 0; alive(session.pid); i++) {
+  if (session.pid) process.kill(session.pid, "SIGTERM");
+  for (let i = 0; session.pid && alive(session.pid); i++) {
     if (i > 50) throw new Error("the desktop copy did not stop");
     await new Promise((resolve) => setTimeout(resolve, 100));
   }

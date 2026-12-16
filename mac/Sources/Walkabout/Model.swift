@@ -127,7 +127,7 @@ final class Model {
         request.setValue("Bearer " + token.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "Authorization")
         guard let (data, _) = try? await URLSession.shared.data(for: request),
               let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return [] }
-        return reply.sessions.sorted { ($0.account, $0.name) < ($1.account, $1.name) }
+        return reply.sessions.filter { $0.status != "closed" }.sorted { ($0.account, $0.name) < ($1.account, $1.name) }
     }
 
     /// Opens a Terminal window running a new Claude Code session.

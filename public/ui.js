@@ -1,7 +1,7 @@
 // Screen text and navigation, with no browser or glasses code, so it can be tested.
 // The screen has three parts: header, body (boxed) and footer. The glasses wrap long text
 // themselves and scroll it smoothly; a swipe only reaches us at the top or bottom of it.
-import { pxTruncate } from "@evenrealities/pretext";
+import { getTextWidth, pxTruncate } from "@evenrealities/pretext";
 
 // Pixels of text that fit across: the 576 screen less padding and border.
 export const inner = 552;
@@ -65,8 +65,8 @@ const canSend = (s) =>
     ? !s.wait && s.status !== "waiting" && !(s.copies > 1)
     : Boolean(s?.connected && (s.wait || s.status === "busy" || (s.status === "idle" && s.reachable)));
 
-const groups = ["NEEDS YOU", "WORKING", "IDLE"];
-const group = (s) => (s.wait || s.status === "waiting" ? 0 : s.status === "busy" ? 1 : 2);
+const groups = ["NEEDS YOU", "WORKING", "IDLE", "CLOSED"];
+const group = (s) => (s.wait || s.status === "waiting" ? 0 : s.status === "busy" ? 1 : s.status === "closed" ? 3 : 2);
 const ordered = (state) => [...state.sessions].sort((a, b) => group(a) - group(b));
 
 function tag(s) {
@@ -105,36 +105,75 @@ function listView(state) {
   return { header, body: rows.slice(first, first + rowsShown).join("\n"), footer };
 }
 
-// One page per turn (your message and what came back), so swiping past the top goes back a turn.
-// Returns the pages and where the newest turn starts.
-export function pages(state) {
-  const session = open(state);
-  if (session?.wait?.kind === "approval") return { all: chunks(`Run ${session.wait.tool}?\n${session.wait.detail}`), newest: 0 };
+// Wrap text into lines that fit across the box, so the screen shows a fixed window of lines.
+// The glasses' own scrolling is not used: it resets when the text changes, which made the
+// view jump to the top on every new message.
+export function wrapLines(text) {
+  const out = [];
+  for (const paragraph of String(text).split("\n")) {
+    let line = "";
+    for (const word of paragraph.split(" ")) {
+      const joined = line ? `${line} ${word}` : word;
+      if (getTextWidth(joined) <= inner) {
+        line = joined;
+        continue;
+      }
+      if (line) out.push(line);
+      // A word wider than the box is cut where its width runs out.
+      let rest = word;
+      while (getTextWidth(rest) > inner) {
+        let cut = 1;
+        while (cut < rest.length && getTextWidth(rest.slice(0, cut + 1)) <= inner) cut++;
+        out.push(rest.slice(0, cut));
+        rest = rest.slice(cut);
+      }
+      line = rest;
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+// The conversation as text: one block per turn (your message and what came back).
+export function conversation(state) {
   const turns = [];
   for (const m of state.messages) {
     if (!state.details && m.step) continue;
     if (m.role === "user" || !turns.length) turns.push([]);
     turns.at(-1).push(`── ${m.role === "user" ? "You" : "Claude"} ──\n${plain(m.text).trim()}`);
   }
-  const all = [];
-  let newest = 0;
-  for (const turn of turns) {
-    newest = all.length;
-    all.push(...chunks(turn.join("\n")));
-  }
-  return { all, newest };
+  return turns.map((turn) => turn.join("\n")).join("\n\n");
 }
 
-// state.page is null while following the newest turn.
-const at = (state, { all, newest }) => (state.page === null ? newest : clamp(state.page, all.length - 1));
+// What the screen is about: an approval waiting on you, or the conversation.
+export function shownText(state) {
+  const session = open(state);
+  if (session?.wait?.kind === "approval") return `Run ${session.wait.tool}?\n${session.wait.detail}`;
+  return conversation(state);
+}
+
+// The window of lines on screen. state.page is its top line, or null to stay on the newest
+// lines: then new messages arrive at the bottom, and scrolling down to the end locks there again.
+export function view(state) {
+  const all = wrapLines(shownText(state));
+  const max = Math.max(0, all.length - rowsShown);
+  const top = state.page === null ? max : clamp(state.page, max);
+  return { body: all.slice(top, top + rowsShown).join("\n"), top, max };
+}
+
+// While Claude works, the footer shows a changing word, as the app does. The screen refreshes
+// every couple of seconds, so the word changes on the next refresh.
+const thinkingWords = ["Thinking", "Combobulating", "Pondering", "Noodling", "Mulling", "Cogitating", "Percolating"];
+export const thinking = (now = Date.now()) => thinkingWords[Math.floor(now / 2000) % thinkingWords.length];
 
 function status(session) {
+  if (session.status === "closed") return "closed: opening it uses Terminal";
   if (session.copies > 1) return "OPEN TWICE: close one copy";
   if (session.wait?.kind === "approval") return "needs approval    tap: answer";
   if (session.terminal && canSend(session)) return "terminal    hold: talk, as you";
   if (!session.connected) return "read only (not connected)";
   if (session.queued) return "message queued for when it finishes";
-  if (session.status === "busy") return "working    tap: queue a message";
+  if (session.status === "busy") return `${thinking()}…    tap: queue a message`;
   if (session.status === "waiting") return "answer this one at the computer";
   return session.reachable ? "idle    hold: ask (can't approve)" : "idle: send after its next turn";
 }
@@ -159,8 +198,7 @@ export function render(state) {
     const body = list.map((o, i) => `${i === state.choice ? "▶" : "  "} ${o}`).join("\n");
     return { header, body, footer: "tap: choose    double tap: back" };
   }
-  const shown = pages(state);
-  return { header, body: shown.all[at(state, shown)] || "", footer: state.notice || status(session) };
+  return { header, body: view(state).body, footer: state.notice || status(session) };
 }
 
 // key is "up", "down", "tap" or "back". Returns the new state, plus what to do:
@@ -223,7 +261,8 @@ export function step(state, key) {
     return to({ mode: "menu", choice });
   }
   if (!move) return to({});
-  const shown = pages(state);
-  const next = clamp(at(state, shown) + move, shown.all.length - 1);
-  return to({ page: next === shown.newest ? null : next });
+  const shown = view(state);
+  const next = clamp(shown.top + move * (rowsShown - 1), shown.max);
+  // Back at the end: follow the newest lines again.
+  return to({ page: next >= shown.max ? null : next });
 }

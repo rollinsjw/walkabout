@@ -1,6 +1,6 @@
 {
   "name": "walkabout",
-  "version": "0.1.6",
+  "version": "0.1.8",
   "private": true,
   "description": "Answer your Claude Code sessions from Even G2 glasses",
   "type": "module",

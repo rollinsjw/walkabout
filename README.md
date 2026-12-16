@@ -32,10 +32,17 @@ switch between keyboard and glasses in the same session. Sessions started from t
 tmux (`brew install tmux`); attach with `tmux attach`. Anyone with your walkabout token can type to these
 sessions as you. Nothing is typed while a session is asking a question.
 
-Opening an idle desktop app session on the glasses moves it: its desktop process is stopped and the
+Sessions closed in the desktop app within three days are listed under CLOSED. Opening one, or an idle
+desktop session, moves it: its desktop process is stopped and the
 conversation resumes in tmux (`tmux attach -t walkabout-…`), using your terminal's login. Don't keep
 using the desktop copy afterwards, or the session splits: sending anything to it makes the app start a
 second copy. Walkabout marks a session running twice ("TWICE") and won't type into it.
+
+## Tidying
+
+Set `"closeAfterHours": 4` in `~/.walkabout/config.json` to close desktop and terminal sessions idle
+that long (ones with a background shell are left alone). Nothing is deleted. Lists leave out anything
+untouched for five days.
 
 ## Voice
 
