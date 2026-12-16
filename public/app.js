@@ -1,6 +1,6 @@
 // One text screen, driven by swipe (up/down), tap and double tap (back).
 // The phone page shows the same screen, so it works without glasses too.
-import { waitForEvenAppBridge, OsEventTypeList, StartUpPageCreateResult } from "./sdk.js";
+import { waitForEvenAppBridge, AudioInputSource, OsEventTypeList, StartUpPageCreateResult } from "./sdk.js";
 import { render, step, initial } from "./ui.js";
 
 if (location.hash.length > 1) localStorage.setItem("token", location.hash.slice(1));
@@ -8,25 +8,100 @@ const token = localStorage.getItem("token") || "";
 
 let state = initial();
 let bridge = null;
-let shown = "";
+let shown = {};
+let recorder = null;
+let job = 0;
 
-async function api(path, body) {
+// The three containers on the glasses; only the body takes input.
+const parts = [
+  { containerName: "header", containerID: 1, xPosition: 0, yPosition: 0, width: 576, height: 40, paddingLength: 6 },
+  { containerName: "body", containerID: 2, xPosition: 0, yPosition: 42, width: 576, height: 208, paddingLength: 8, borderWidth: 1, borderColor: 8, borderRadius: 8, isEventCapture: 1 },
+  { containerName: "footer", containerID: 3, xPosition: 0, yPosition: 252, width: 576, height: 36, paddingLength: 4, textColor: 2 },
+];
+
+async function api(path, body, timeout = 8000) {
+  const raw = body instanceof Uint8Array;
   const response = await fetch(path, {
     method: body ? "POST" : "GET",
     headers: { Authorization: `Bearer ${token}` },
-    body: body && JSON.stringify(body),
-    signal: AbortSignal.timeout(8000),
+    body: body && (raw ? body : JSON.stringify(body)),
+    signal: AbortSignal.timeout(timeout),
   });
-  if (!response.ok) throw new Error(response.status === 401 ? "Not paired. Scan pair.png again." : `HTTP ${response.status}`);
-  return response.json();
+  if (response.status === 401) throw new Error("Not paired. Scan pair.png again.");
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+  return data;
 }
 
 function draw() {
-  const text = render(state);
-  if (text === shown) return;
-  shown = text;
-  document.getElementById("screen").textContent = text;
-  bridge?.textContainerUpgrade({ containerID: 1, containerName: "screen", content: text }).catch(() => {});
+  const screen = render(state);
+  for (const { containerID, containerName } of parts) {
+    const content = screen[containerName] || " ";
+    if (shown[containerName] === content) continue;
+    shown[containerName] = content;
+    document.getElementById(containerName).textContent = content;
+    bridge?.textContainerUpgrade({ containerID, containerName, content }).catch(() => {});
+  }
+}
+
+const notice = (text) => {
+  state = { ...state, mode: null, notice: text };
+  draw();
+};
+
+async function startRecording() {
+  if (!bridge) return notice("voice needs the glasses");
+  const mine = ++job;
+  const chunks = [];
+  let size = 0;
+  const unsubscribe = bridge.onEvenHubEvent((event) => {
+    const pcm = event.audioEvent?.audioPcm;
+    if (!pcm) return;
+    chunks.push(pcm);
+    size += pcm.length;
+  });
+  // 60 seconds at most.
+  const limit = setTimeout(() => input(state.held ? "release" : "tap"), 60_000);
+  recorder = async () => {
+    recorder = null;
+    clearTimeout(limit);
+    await bridge.audioControl(false).catch(() => {});
+    unsubscribe();
+    const audio = new Uint8Array(size);
+    let at = 0;
+    for (const chunk of chunks) {
+      audio.set(chunk, at);
+      at += chunk.length;
+    }
+    return { mine, audio };
+  };
+  const opened = await bridge.audioControl(true, AudioInputSource.Glasses).catch(() => false);
+  // Let go before the microphone finished opening: close it again.
+  if (opened === true && !recorder) await bridge.audioControl(false).catch(() => {});
+  if (opened !== true && mine === job) {
+    await recorder?.();
+    notice("could not open the microphone");
+  }
+}
+
+async function finishRecording() {
+  const result = await recorder?.();
+  if (!result || result.mine !== job) return;
+  try {
+    // Under half a second is an accidental press.
+    if (result.audio.length < 16_000) throw new Error("too short, nothing sent");
+    const { text } = await api("/api/transcribe", result.audio, 100_000);
+    if (result.mine !== job) return;
+    if (!text) throw new Error("no words heard");
+    if (!state.held) {
+      state = { ...state, mode: "confirm", draft: text, page: 0 };
+      return draw();
+    }
+    const sent = await api("/api/say", { sessionId: state.target, text });
+    notice(`${sent.result === "queued" ? "queued" : "sent"}: ${text}`.slice(0, 40));
+  } catch (error) {
+    if (result.mine === job) notice(error.message);
+  }
 }
 
 let loading = false;
@@ -50,8 +125,20 @@ async function input(key) {
   const result = step(state, key);
   state = result.state;
   draw();
-  if (result.answer) {
-    await api("/api/answer", result.answer).catch((error) => (state = { ...state, error: error.message }));
+  if (result.record === "start") startRecording();
+  if (result.record === "stop") finishRecording();
+  if (result.record === "cancel") {
+    job += 1;
+    recorder?.();
+  }
+  try {
+    if (result.answer) await api("/api/answer", result.answer);
+    if (result.say) {
+      const { result: sent } = await api("/api/say", result.say);
+      notice(sent === "queued" ? "queued for when it finishes" : "sent");
+    }
+  } catch (error) {
+    notice(error.message);
   }
   refresh();
 }
@@ -63,6 +150,8 @@ function keyFor(event) {
   const type = data.eventType ?? OsEventTypeList.CLICK_EVENT;
   if (type === OsEventTypeList.CLICK_EVENT) return "tap";
   if (type === OsEventTypeList.DOUBLE_CLICK_EVENT) return "back";
+  if (type === OsEventTypeList.LONG_PRESS_EVENT) return "hold";
+  if (type === OsEventTypeList.LONG_PRESS_RELEASE_EVENT) return "release";
   if (type === OsEventTypeList.SCROLL_TOP_EVENT) return "up";
   if (type === OsEventTypeList.SCROLL_BOTTOM_EVENT) return "down";
   return null;
@@ -72,14 +161,12 @@ async function connect() {
   if (!window.flutter_inappwebview?.callHandler) return;
   const found = await waitForEvenAppBridge();
   const result = await found.createStartUpPageContainer({
-    containerTotalNum: 1,
-    textObject: [
-      { xPosition: 0, yPosition: 0, width: 576, height: 288, containerID: 1, containerName: "screen", content: "walkabout", isEventCapture: 1 },
-    ],
+    containerTotalNum: parts.length,
+    textObject: parts.map((part) => ({ isEventCapture: 0, ...part, content: " " })),
   });
   if (result !== StartUpPageCreateResult.success) return;
   bridge = found;
-  shown = "";
+  shown = {};
   bridge.onEvenHubEvent((event) => {
     const key = keyFor(event);
     if (key) input(key);

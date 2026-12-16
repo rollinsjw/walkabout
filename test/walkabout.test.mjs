@@ -39,15 +39,78 @@ test("transcript keeps what was said", () => {
   assert.deepEqual(parseTranscript(lines.map(JSON.stringify).join("\n")).map((m) => m.text), ["hi", "hello"]);
 });
 
+const session = (more) => ({ id: "s", account: "a", name: "demo", connected: true, status: "busy", wait: null, ...more });
+const run = (state, ...keys) => keys.reduce((r, key) => step(r.state, key), { state });
+
 test("screen fits and a quick double tap allows nothing", () => {
-  assert.ok(wrap("x".repeat(100) + " word ".repeat(50)).every((l) => l.length <= 44));
-  const session = { id: "s", name: "demo", status: "waiting", wait: { id: "w", kind: "approval", tool: "Bash", detail: "rm -rf build" } };
-  let state = step({ ...initial(), sessions: [session] }, "tap").state;
-  assert.match(render(state), /rm -rf build/);
-  state = step(state, "tap").state;
-  assert.deepEqual(step(state, "tap").answer, { id: "w", decision: "release" });
-  state = step(step(state, "up").state, "up").state;
-  assert.deepEqual(step(state, "tap").answer, { id: "w", decision: "allow" });
+  assert.ok(wrap("x".repeat(100) + " word ".repeat(50)).every((l) => l.length <= 42));
+  const wait = { id: "w", kind: "approval", tool: "Bash", detail: "rm -rf build" };
+  const state = run({ ...initial(), sessions: [session({ wait })] }, "tap").state;
+  assert.match(render(state).body, /rm -rf build/);
+  assert.deepEqual(run(state, "tap", "tap").answer, { id: "w", decision: "release" });
+  assert.deepEqual(run(state, "tap", "up", "up", "tap").answer, { id: "w", decision: "allow" });
+});
+
+test("a spoken message is confirmed before it is sent", () => {
+  let result = run({ ...initial(), sessions: [session()] }, "tap", "tap", "tap");
+  assert.equal(result.record, "start");
+  result = run(result.state, "tap");
+  assert.equal(result.record, "stop");
+  const confirm = { ...result.state, mode: "confirm", draft: "add tests" };
+  assert.equal(run(confirm, "back").say, undefined);
+  assert.deepEqual(run(confirm, "tap").say, { sessionId: "s", text: "add tests" });
+});
+
+test("holding records for the highlighted session and letting go stops", () => {
+  const start = { ...initial(), sessions: [session()] };
+  const held = run(start, "hold");
+  assert.equal(held.record, "start");
+  assert.equal(held.state.target, "s");
+  assert.equal(run(held.state, "tap").record, undefined);
+  assert.equal(run(held.state, "release").record, "stop");
+  assert.equal(run({ ...initial(), sessions: [session({ status: "idle" })] }, "hold").record, undefined);
+});
+
+test("a message to a working session is delivered when it stops", async () => {
+  const waits = createWaits();
+  assert.equal(waits.say("s", "add tests"), "queued");
+  const output = await waits.open({ hook_event_name: "Stop", session_id: "s" }).done;
+  assert.match(output.reason, /add tests/);
+});
+
+test("an idle session is woken, and only the newest wait counts", async () => {
+  const waits = createWaits();
+  const old = waits.sleep("s");
+  const current = waits.sleep("s");
+  assert.equal(await old.done, null);
+  old.drop();
+  assert.equal(waits.reachable("s"), true);
+  assert.equal(waits.say("s", "what changed?", { idle: true }), "woken");
+  assert.equal(await current.done, "what changed?");
+  assert.equal(waits.reachable("s"), false);
+});
+
+test("a woken message shows as yours", () => {
+  const content = '<task-notification></task-notification>\n<system-reminder>\nStop hook blocking error from command "Stop": The user replied from their glasses: hello\n\n</system-reminder>';
+  const line = JSON.stringify({ type: "user", origin: { kind: "task-notification" }, message: { content } });
+  assert.deepEqual(parseTranscript(line), [{ role: "user", text: "hello" }]);
+});
+
+test("only prompts and final answers are shown by default", () => {
+  const say = (type, text, more) => ({ type, message: { content: [{ type: "text", text }] }, ...more });
+  const parsed = parseTranscript(
+    [
+      say("user", "fix it"),
+      say("assistant", "Looking first."),
+      say("assistant", "Fixed."),
+      say("user", "<task-notification>x</task-notification>"),
+      say("user", "Stop hook feedback:\nThe user replied from their glasses: thanks", { isMeta: true }),
+      say("assistant", "Welcome."),
+    ]
+      .map(JSON.stringify)
+      .join("\n"),
+  );
+  assert.deepEqual(parsed.filter((m) => !m.step).map((m) => m.text), ["fix it", "Fixed.", "thanks", "Welcome."]);
 });
 
 test("desktop windows are told apart by where they run from", () => {

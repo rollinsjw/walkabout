@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { port, token } from "./lib.mjs";
 import { liveSessions, conversation } from "./sessions.mjs";
 import { createWaits } from "./waits.mjs";
+import { transcribe } from "./transcribe.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pages = {
@@ -43,7 +44,7 @@ function sessionList() {
   const pending = waits.list();
   const rank = (s) => (s.wait ? 0 : s.status === "waiting" ? 1 : s.status === "busy" ? 2 : 3);
   return liveSessions()
-    .map((s) => ({ ...s, wait: pending.find((w) => w.sessionId === s.id) || null }))
+    .map((s) => ({ ...s, queued: waits.queued(s.id), reachable: waits.reachable(s.id), wait: pending.find((w) => w.sessionId === s.id) || null }))
     .sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt);
 }
 
@@ -63,6 +64,14 @@ async function handle(request, response) {
     if (response.destroyed) return;
     return output ? send(response, 200, output) : send(response, 204);
   }
+  if (request.method === "POST" && pathname === "/wake") {
+    const { session_id } = await readJson(request);
+    const { done, drop } = waits.sleep(String(session_id));
+    response.on("close", drop);
+    const text = await done;
+    if (response.destroyed) return;
+    return text ? send(response, 200, { text }) : send(response, 204);
+  }
   if (request.method === "GET" && pathname === "/api/sessions") {
     waits.seen();
     return send(response, 200, { sessions: sessionList() });
@@ -71,6 +80,30 @@ async function handle(request, response) {
   if (request.method === "GET" && match) {
     waits.seen();
     return send(response, 200, { messages: conversation(match[1]) });
+  }
+  if (request.method === "POST" && pathname === "/api/say") {
+    const { sessionId, text } = await readJson(request);
+    const session = liveSessions().find((s) => s.id === sessionId);
+    if (!session?.connected) return send(response, 409, { error: "not connected" });
+    const idle = session.status === "idle";
+    if (idle && !waits.reachable(sessionId)) return send(response, 409, { error: "can't reach it until its next turn" });
+    const result = waits.say(sessionId, text, { idle });
+    return result ? send(response, 200, { result }) : send(response, 400, { error: "nothing to send" });
+  }
+  if (request.method === "POST" && pathname === "/api/transcribe") {
+    waits.seen();
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of request) {
+      size += chunk.length;
+      if (size > 3_000_000) return send(response, 413, { error: "recording too long" });
+      chunks.push(chunk);
+    }
+    try {
+      return send(response, 200, { text: await transcribe(Buffer.concat(chunks)) });
+    } catch (error) {
+      return send(response, 502, { error: error.message });
+    }
   }
   if (request.method === "POST" && pathname === "/api/answer") {
     const body = await readJson(request);

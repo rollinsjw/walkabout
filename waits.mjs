@@ -6,8 +6,12 @@ const unanswerable = new Set(["AskUserQuestion", "ExitPlanMode"]);
 
 export function createWaits({ idleMs = 30_000, maxMs = 3_500_000, now = Date.now } = {}) {
   const pending = new Map();
+  const queued = new Map();
+  const sleepers = new Map(); // idle sessions with a background hook, by session id
   let lastSeen = -Infinity;
   const watched = () => now() - lastSeen < idleMs;
+
+  const replyWith = (text) => ({ decision: "block", reason: `The user replied from their glasses: ${text}` });
 
   function finish(id, output) {
     const wait = pending.get(id);
@@ -26,6 +30,11 @@ export function createWaits({ idleMs = 30_000, maxMs = 3_500_000, now = Date.now
     open(event) {
       const approval = event.hook_event_name === "PermissionRequest";
       if (!approval && event.hook_event_name !== "Stop") return { done: Promise.resolve(null) };
+      const later = queued.get(event.session_id);
+      if (!approval && later) {
+        queued.delete(event.session_id);
+        if (now() - later.at < maxMs) return { done: Promise.resolve(replyWith(later.text)) };
+      }
       if (!watched() || unanswerable.has(event.tool_name)) return { done: Promise.resolve(null) };
       const id = crypto.randomUUID();
       const input = event.tool_input || {};
@@ -54,10 +63,39 @@ export function createWaits({ idleMs = 30_000, maxMs = 3_500_000, now = Date.now
         return finish(id, { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: body } });
       }
       if (kind === "reply" && typeof reply === "string" && reply.trim()) {
-        return finish(id, { decision: "block", reason: `The user replied from their glasses: ${reply.trim()}` });
+        return finish(id, replyWith(reply.trim()));
       }
       return false;
     },
+    // A background hook waiting to wake an idle session. One per session; the newest wins.
+    sleep(sessionId) {
+      sleepers.get(sessionId)?.(null);
+      let wake;
+      const done = new Promise((resolve) => (wake = resolve));
+      sleepers.set(sessionId, wake);
+      const drop = () => {
+        if (sleepers.get(sessionId) === wake) sleepers.delete(sessionId);
+        wake(null);
+      };
+      return { done, drop };
+    },
+    reachable: (sessionId) => sleepers.has(sessionId),
+    // Send now if the session is holding for a reply or can be woken, otherwise when its turn ends.
+    say(sessionId, text, { idle = false } = {}) {
+      const said = String(text || "").trim();
+      if (!said) return null;
+      const held = [...pending.values()].find((w) => w.view.sessionId === sessionId && w.view.kind === "reply");
+      if (held) return finish(held.view.id, replyWith(said)) && "sent";
+      const wake = idle && sleepers.get(sessionId);
+      if (wake) {
+        sleepers.delete(sessionId);
+        wake(said);
+        return "woken";
+      }
+      queued.set(sessionId, { text: said, at: now() });
+      return "queued";
+    },
+    queued: (sessionId) => queued.has(sessionId),
     drop(id) {
       finish(id, null);
     },

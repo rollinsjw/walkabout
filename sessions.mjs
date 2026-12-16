@@ -3,7 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { home } from "./lib.mjs";
+
+const hookScript = fileURLToPath(new URL("./bin/hook.mjs", import.meta.url));
 
 // Accounts are Claude config folders. Set them in ~/.walkabout/config.json as
 // {"accounts": {"work": "~/.claude"}}, or let ~/.claude and ~/.claude-* be found.
@@ -67,6 +70,7 @@ export function liveSessions(list = accounts()) {
           name: s.name || path.basename(s.cwd || ""),
           folder: path.basename(s.cwd || ""),
           status: s.status || "unknown",
+          connected: connected(s.cwd, account.dir, hookScript),
           updatedAt: s.statusUpdatedAt || s.updatedAt || s.startedAt || 0,
         });
       } catch {}
@@ -75,8 +79,17 @@ export function liveSessions(list = accounts()) {
   return [...found.values()];
 }
 
-export function parseTranscript(text, limit = 8) {
+// Things Claude Code writes as "user" turns that the person never typed.
+const injected = /^(<(task-notification|cross-session-message|side-sessions-event|local-command|command-|agent-message|ci-monitor-event)|Another Claude session|This session is being continued|\[Request interrupted|\[Subagent|Caveat:|Stop hook feedback)/;
+// A wake from bin/wake.mjs arrives wrapped in a background task notice.
+const woken = /Stop hook blocking error from command "[^"]*": The user replied from their glasses: ([\s\S]*?)\s*<\/system-reminder/;
+const spoken = /^Stop hook feedback:\s*The user replied from (?:their glasses|the test client): ([\s\S]*)/;
+
+// Messages in order. Text Claude wrote between tool calls is marked step: true;
+// only the last text of each turn is the answer.
+export function parseTranscript(text, limit = 40) {
   const messages = [];
+  let answer = null;
   for (const line of text.split("\n")) {
     let entry;
     try {
@@ -84,14 +97,45 @@ export function parseTranscript(text, limit = 8) {
     } catch {
       continue;
     }
-    if ((entry.type !== "user" && entry.type !== "assistant") || entry.isMeta || entry.isSidechain) continue;
+    if ((entry.type !== "user" && entry.type !== "assistant") || entry.isSidechain || entry.isCompactSummary) continue;
     const content = entry.message?.content;
     const blocks = typeof content === "string" ? [{ type: "text", text: content }] : content || [];
     for (const block of blocks) {
-      if (block.type === "text" && block.text.trim()) messages.push({ role: entry.type, text: block.text.trim() });
+      if (block.type !== "text") continue;
+      const wake = entry.type === "user" && block.text.match(woken);
+      if (wake) {
+        answer = null;
+        messages.push({ role: "user", text: wake[1] });
+        continue;
+      }
+      const said = block.text.replace(/<system-reminder[\s\S]*?<\/system-reminder[^>]*>/g, "").trim();
+      if (!said) continue;
+      if (entry.type === "assistant") {
+        if (answer) answer.step = true;
+        answer = { role: "assistant", text: said };
+        messages.push(answer);
+        continue;
+      }
+      const voice = said.match(spoken);
+      const hidden = !voice && (entry.isMeta || injected.test(said) || (entry.origin && entry.origin.kind !== "human"));
+      answer = null; // any new prompt, shown or not, starts a new turn
+      if (!hidden) messages.push({ role: "user", text: voice ? voice[1] : said });
     }
   }
   return messages.slice(-limit);
+}
+
+// Whether the walkabout hooks are set up where this session would read them.
+export function connected(cwd, accountDir, script) {
+  const files = [path.join(accountDir, "settings.json")];
+  if (cwd) files.push(path.join(cwd, ".claude", "settings.json"), path.join(cwd, ".claude", "settings.local.json"));
+  return files.some((file) => {
+    try {
+      return fs.readFileSync(file, "utf8").includes(script);
+    } catch {
+      return false;
+    }
+  });
 }
 
 export function conversation(id, list = accounts()) {
@@ -106,7 +150,7 @@ export function conversation(id, list = accounts()) {
       const file = path.join(projects, dir, `${id}.jsonl`);
       if (!fs.existsSync(file)) continue;
       const size = fs.statSync(file).size;
-      const length = Math.min(size, 512 * 1024);
+      const length = Math.min(size, 2 * 1024 * 1024);
       const buffer = Buffer.alloc(length);
       const fd = fs.openSync(file, "r");
       fs.readSync(fd, buffer, 0, length, size - length);

@@ -20,14 +20,28 @@ node bin/hooks.mjs add <project>/.claude/settings.local.json   # or <account>/se
 bin/pair.sh                                                    # then scan pair.png in the Even App
 ```
 
-On the glasses: swipe to move, tap to open or answer, double tap to go back.
+On the glasses: swipe to move, tap to open or answer, double tap to go back. Press and hold to talk;
+letting go sends what you said, without a confirm step. Only your messages and
+Claude's final answers are shown; the menu can show the working steps too.
+
+## Voice
+
+Set a command in `~/.walkabout/config.json` that reads a WAV file on stdin and prints the words:
+
+```json
+{ "transcribe": ["ssh", "my-box", "cat > /tmp/w.wav && whisper-to-stdout /tmp/w.wav"] }
+```
+
+You see the words and tap to send. A message to a working session is queued until its turn ends.
+An idle session can be woken by a background hook for up to a day after its last turn, as long as the
+server was running. Claude is told a wake-up is a background event and not you: fine for questions and
+new tasks, but it won't count as approving anything.
 
 ## How it behaves
 
 - Hooks only hold a session while the glasses app is open (seen in the last 30 seconds). Otherwise, or
   if the server is down, Claude Code behaves as usual.
 - While a session is held, it looks busy on the computer. "Leave to computer" releases it.
-- Replies are preset phrases for now.
 - Sessions without hooks still show in the list, read-only.
 
 ## Accounts
@@ -43,4 +57,4 @@ the token.
 
 ## Not yet
 
-Voice, starting new sessions, notifications, several machines in one list, packaged Even Hub build.
+Starting new sessions, notifications, several machines in one list, packaged Even Hub build.
